@@ -30,6 +30,11 @@ jobs:
             for (const f of ["package.json", "downstream.json", "core/.agents/hooks.json"]) {
               JSON.parse(fs.readFileSync(f, "utf8"));
             }
+            const tmpl = fs.readFileSync("templates/ship.config.json.tmpl", "utf8")
+              .replaceAll("{{PROJECT_NAME}}", "Demo")
+              .replaceAll("{{REPOSITORY}}", "koduki/demo")
+              .replaceAll("{{DEFAULT_BRANCH}}", "main");
+            JSON.parse(tmpl);
           '
           node --check \
             bin/karakuri.mjs \

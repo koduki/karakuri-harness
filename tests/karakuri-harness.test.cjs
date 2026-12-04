@@ -52,7 +52,7 @@ test('karakuri.mjs CLI lifecycle: init, verify, status, idempotent sync, overlay
     // 2) verify & strictUpstream pass cleanly
     const v1 = verifyRepo({ target: tmpRepo, strictUpstream: true });
     assert.equal(v1.passed, true, JSON.stringify(v1.errors));
-    assert.equal(v1.version, '0.2.0');
+    assert.equal(v1.version, '0.2.1');
     assert.equal(v1.sourceRef, 'v0.1.0');
 
     // 3) status reports clean integrity & overlay presence
@@ -913,5 +913,60 @@ test('run-oracle-tests exposes javaFiles/kotlinFiles aliases and falls back to h
   } finally {
     fs.rmSync(hostTmp, { recursive: true, force: true });
     fs.rmSync(fixtureTmp, { recursive: true, force: true });
+  }
+});
+
+test('syncRepo updates reusable-*.yml @sourceRef in harness-and-triage.yml while preserving custom workflow_run triggers', async () => {
+  const { initRepo, syncRepo, getStatus } = await import('../bin/karakuri.mjs');
+  const tmp = makeTempDir('karakuri-wf-sync-');
+
+  try {
+    initRepo({
+      target: tmp,
+      name: 'KuCode',
+      repo: 'koduki/kucode',
+      sourceRef: 'v0.1.0',
+    });
+
+    const wfPath = path.join(tmp, '.github', 'workflows', 'harness-and-triage.yml');
+    const customWf = [
+      'name: Harness Guards & CI Triage',
+      'on:',
+      '  pull_request:',
+      '  push:',
+      '    branches: [main]',
+      '  workflow_run:',
+      '    workflows: ["CI / CD"]',
+      '    types: [completed]',
+      'jobs:',
+      '  harness:',
+      '    uses: koduki/karakuri-harness/.github/workflows/reusable-harness.yml@v0.1.0',
+      '  ci-failure-triage:',
+      '    uses: koduki/karakuri-harness/.github/workflows/reusable-triage.yml@v0.1.0',
+      '',
+    ].join('\n');
+    fs.writeFileSync(wfPath, customWf, 'utf8');
+
+    const checkDry = syncRepo({ target: tmp, sourceRef: 'v0.2.1', check: true });
+    assert.equal(checkDry.inSync, false);
+    assert.equal(checkDry.workflowRefUpdated, true);
+    // Dry run must not mutate workflow file
+    assert.match(fs.readFileSync(wfPath, 'utf8'), /reusable-harness\.yml@v0\.1\.0/);
+
+    const applied = syncRepo({ target: tmp, sourceRef: 'v0.2.1' });
+    assert.equal(applied.needsUpdate, true);
+    assert.equal(applied.workflowRefUpdated, true);
+
+    const updatedWf = fs.readFileSync(wfPath, 'utf8');
+    assert.match(updatedWf, /workflows: \["CI \/ CD"\]/);
+    assert.match(updatedWf, /reusable-harness\.yml@v0\.2\.1/);
+    assert.match(updatedWf, /reusable-triage\.yml@v0\.2\.1/);
+
+    const checkAfter = syncRepo({ target: tmp, check: true });
+    assert.equal(checkAfter.inSync, true);
+    assert.equal(checkAfter.workflowRefUpdated, false);
+    assert.equal(getStatus({ target: tmp }).upstreamDiff.workflowRefUpdated, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

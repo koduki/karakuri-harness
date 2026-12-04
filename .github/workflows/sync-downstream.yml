@@ -69,6 +69,7 @@ jobs:
 
             node bin/karakuri.mjs sync --target "${WORK}" --source-ref "${SOURCE_REF}"
             node bin/karakuri.mjs verify --target "${WORK}" --strict-upstream
+            (cd "${WORK}" && node scripts/guards/run-all-guards.mjs)
 
             if [[ -z "$(git -C "${WORK}" status --porcelain)" ]]; then
               echo "No Core changes for ${REPO}; skipping PR."
@@ -87,6 +88,6 @@ jobs:
                 --base "${DEFAULT_BRANCH}" \
                 --head "${BRANCH}" \
                 --title "chore(harness): sync karakuri-harness Core (${SOURCE_REF})" \
-                --body "Automated Karakuri Harness Core sync from \`koduki/karakuri-harness@${SOURCE_REF}\`. Overlay files (\`AGENTS.md\`, \`.agents/ship.config.json\`, \`.agents/rules/\`, \`scripts/guards/repo-guards.mjs\`) were preserved untouched."
+                --body "Automated Karakuri Harness Core sync from \`koduki/karakuri-harness@${SOURCE_REF}\`. Overlay files (\`AGENTS.md\`, \`.agents/ship.config.json\`, \`.agents/rules/\`, \`scripts/guards/repo-guards.mjs\`) were preserved, \`.agents/agent-overlays/\` were deterministically recomposed into \`.agents/agents/\`, and \`.github/workflows/harness-and-triage.yml\` reusable workflow refs were updated to \`@${SOURCE_REF}\`."
             fi
           done

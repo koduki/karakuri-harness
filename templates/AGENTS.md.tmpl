@@ -10,7 +10,7 @@
 
 ## 2. Hard Boundaries (AI Must Never Modify Without Explicit Human Approval in S2)
 - Secret/signing files (NEVER unlockable): `.env*`, `*.keystore`, `*.jks`, `*.p12`
-- CI/CD & Karakuri harness Core controls: `.github/workflows/**`, `.githooks/**`, `scripts/guards/**`, `.agents/hooks.json`, `.agents/ship.config.json`, `.agents/karakuri.lock.json`, `.agents/agents/**`, `.agents/skills/ship/**`
+- CI/CD & Karakuri harness Core controls: `.github/workflows/**`, `.githooks/**`, `scripts/guards/**`, `.agents/hooks.json`, `.agents/ship.config.json`, `.agents/karakuri.lock.json`, `.agents/agents/**`, `.agents/agent-overlays/**`, `.agents/skills/ship/**`
 - Approved feature contracts (locked automatically after `/ship` S2 approval): `spec.md`, `docs/adr/**`, `docs/specs/**/spec.md`
 - Clean-room spec-derived oracle tests (authored in separate agent process during `S3a_ORACLE_TEST_GEN`, hard-locked during implementation): `tests/oracle/**`, `*.oracle.test.cjs`, `*OracleTest.java`, `*OracleTest.kt`, `*_oracle.py`
 - Never delete, `@Disabled`, `@Ignore`, `.skip`, or weaken existing tests, and never add suppression directives (`eslint-disable`, `@ts-ignore`, `# noqa`) to pass checks.

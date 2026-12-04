@@ -1,6 +1,6 @@
 {
   "name": "karakuri-harness",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-dependency Agentic SDLC harness (/ship) with Core/Overlay separation, clean-room spec oracles, deterministic guards, and GitHub PR Codex gates.",
   "license": "MIT",
   "type": "module",

@@ -239,6 +239,29 @@ export function initRepo(options = {}) {
   };
 }
 
+function syncWorkflowSourceRef(targetDir, sourceRef, { check = false, enabled = true } = {}) {
+  const workflowRel = ".github/workflows/harness-and-triage.yml";
+  if (!enabled) {
+    return { updated: false, file: workflowRel };
+  }
+  const workflowAbs = path.join(targetDir, workflowRel);
+  if (!fs.existsSync(workflowAbs) || !fs.statSync(workflowAbs).isFile()) {
+    return { updated: false, file: workflowRel };
+  }
+  const existing = fs.readFileSync(workflowAbs, "utf8");
+  const updatedText = existing.replace(
+    /(koduki\/karakuri-harness\/\.github\/workflows\/reusable-[A-Za-z0-9_.-]+\.ya?ml@)[^\s"']+/g,
+    `$1${sourceRef}`,
+  );
+  if (updatedText === existing) {
+    return { updated: false, file: workflowRel };
+  }
+  if (!check) {
+    fs.writeFileSync(workflowAbs, updatedText, "utf8");
+  }
+  return { updated: true, file: workflowRel };
+}
+
 export function syncRepo(options = {}) {
   const targetDir = path.resolve(options.target || options.targetDir || process.cwd());
   const coreDir = path.resolve(options.coreDir || DEFAULT_CORE_DIR);
@@ -290,7 +313,12 @@ export function syncRepo(options = {}) {
 
   const existingLockRaw = fs.existsSync(lockAbs) ? fs.readFileSync(lockAbs, "utf8") : "";
   const lockChanged = existingLockRaw !== serializedLock;
-  const needsUpdate = added.length > 0 || updated.length > 0 || removed.length > 0 || lockChanged;
+  const workflowSync = syncWorkflowSourceRef(targetDir, sourceRef, {
+    check,
+    enabled: options.syncWorkflowRef !== false,
+  });
+  const workflowRefUpdated = workflowSync.updated;
+  const needsUpdate = added.length > 0 || updated.length > 0 || removed.length > 0 || lockChanged || workflowRefUpdated;
 
   if (!check && needsUpdate) {
     for (const rel of [...added, ...updated]) {
@@ -320,6 +348,7 @@ export function syncRepo(options = {}) {
     updated: updated.sort(),
     removed: removed.sort(),
     lockChanged,
+    workflowRefUpdated,
   };
 }
 
@@ -444,6 +473,7 @@ export function getStatus(options = {}) {
       added: upstreamSync.added,
       updated: upstreamSync.updated,
       removed: upstreamSync.removed,
+      workflowRefUpdated: upstreamSync.workflowRefUpdated,
     },
     overlay: {
       agentsMd: fs.existsSync(path.join(targetDir, "AGENTS.md")),

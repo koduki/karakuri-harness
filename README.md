@@ -50,10 +50,10 @@ node /path/to/karakuri-harness/bin/karakuri.mjs init \
   --target /path/to/repo \
   --name MyProject \
   --repo koduki/my-project \
-  --source-ref v0.2.0
+  --source-ref v0.2.1
 
-# 既存リポジトリの Core を最新化（Overlay は保持し、agent-overlays を自動合成）
-node /path/to/karakuri-harness/bin/karakuri.mjs sync --target /path/to/repo --source-ref v0.2.0
+# 既存リポジトリの Core を最新化（Overlay は保持し、agent-overlays を自動合成・reusable-*@ref を自動更新）
+node /path/to/karakuri-harness/bin/karakuri.mjs sync --target /path/to/repo --source-ref v0.2.1
 
 # ドリフト事前確認（dry-run）
 node /path/to/karakuri-harness/bin/karakuri.mjs sync --target /path/to/repo --check
@@ -70,12 +70,12 @@ node /path/to/karakuri-harness/bin/karakuri.mjs status --target /path/to/repo
 ## GitHub Actions Reusable Workflows & 自動 Sync PR
 
 ### 下流リポジトリでの CI / Triage 利用
-下流リポジトリの `.github/workflows/harness-and-triage.yml` から Reusable Workflow を呼び出すだけで共通ガードと LogSage トリアージが有効になります。
+下流リポジトリの `.github/workflows/harness-and-triage.yml` から Reusable Workflow を呼び出すだけで共通ガードと LogSage トリアージが有効になります（`karakuri.mjs sync` 実行時に `@ref` も自動更新されます）。
 
 ```yaml
 jobs:
   harness:
-    uses: koduki/karakuri-harness/.github/workflows/reusable-harness.yml@v0.2.0
+    uses: koduki/karakuri-harness/.github/workflows/reusable-harness.yml@v0.2.1
 ```
 
 ### Release 時の自動 Sync PR 配信
