@@ -52,7 +52,7 @@ test('karakuri.mjs CLI lifecycle: init, verify, status, idempotent sync, overlay
     // 2) verify & strictUpstream pass cleanly
     const v1 = verifyRepo({ target: tmpRepo, strictUpstream: true });
     assert.equal(v1.passed, true, JSON.stringify(v1.errors));
-    assert.equal(v1.version, '0.1.0');
+    assert.equal(v1.version, '0.2.0');
     assert.equal(v1.sourceRef, 'v0.1.0');
 
     // 3) status reports clean integrity & overlay presence
@@ -66,7 +66,7 @@ test('karakuri.mjs CLI lifecycle: init, verify, status, idempotent sync, overlay
     // 4) Customize Overlay files and verify repeated sync is 0-diff and preserves Overlay
     const customAgents = '# Custom AGENTS.md\nKept across sync.\n';
     fs.writeFileSync(path.join(tmpRepo, 'AGENTS.md'), customAgents, 'utf8');
-    const customRepoGuard = 'export async function runRepoGuards() {}\n// preserved\n';
+    const customRepoGuard = 'export function runRepoGuards() {}\n// preserved\n';
     fs.writeFileSync(path.join(tmpRepo, 'scripts', 'guards', 'repo-guards.mjs'), customRepoGuard, 'utf8');
 
     const checkClean = syncRepo({ target: tmpRepo, check: true });
@@ -185,14 +185,15 @@ test('core-guards + run-all-guards block suppressions, skips, secrets, weak orac
       '# Prompt',
     ].join('\n'));
     write(tmpA, 'scripts/guards/repo-guards.mjs', `
-      export async function runRepoGuards({ files, addViolation }) {
+      export function runRepoGuards({ files, addViolation }) {
         if (files.includes('src/index.ts')) {
           addViolation('plugin-a-rule', 'src/index.ts', 1, 'Triggered plugin A', 'Fix plugin A');
         }
       }
     `);
 
-    const repA = await runGuards(tmpA, { changedOnly: false });
+    const repA = runGuards(tmpA, { changedOnly: false });
+    assert.equal(repA instanceof Promise, false);
     assert.equal(repA.passed, false);
     const idsA = new Set(repA.violations.map((v) => v.ruleId));
     for (const expected of [
@@ -209,11 +210,12 @@ test('core-guards + run-all-guards block suppressions, skips, secrets, weak orac
 
     write(tmpB, 'src/index.ts', 'export const y = 2;\n');
     write(tmpB, 'scripts/guards/repo-guards.mjs', `
-      export async function runRepoGuards({ addViolation }) {
+      export function runRepoGuards({ addViolation }) {
         addViolation('plugin-b-rule', 'src/index.ts', 1, 'Triggered plugin B', 'Fix plugin B');
       }
     `);
-    const repB = await runGuards(tmpB, { changedOnly: false });
+    const repB = runGuards(tmpB, { changedOnly: false });
+    assert.equal(repB instanceof Promise, false);
     assert.equal(repB.passed, false);
     const idsB = new Set(repB.violations.map((v) => v.ruleId));
     assert.ok(idsB.has('plugin-b-rule'));
@@ -695,5 +697,221 @@ test('run-oracle-tests supports config-driven discovery and ci-log-compressor su
     assert.match(formatMarkdown(webReport), /web_build/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Composable Agent Overlays compose deterministically, verify sha256 + overlaySha256, detect drift, and protect agent-overlays', async () => {
+  const { initRepo, syncRepo, verifyRepo, getStatus } = await import('../bin/karakuri.mjs');
+  const { runGuards } = await import('../core/scripts/guards/run-all-guards.mjs');
+  const { evaluateBoundaryWrite } = await import('../core/.agents/skills/ship/scripts/guard-boundaries.mjs');
+
+  const tmp = makeTempDir('karakuri-agent-overlays-');
+  try {
+    const overlayRel = '.agents/agent-overlays/ship-architect.md';
+    fs.mkdirSync(path.join(tmp, '.agents', 'agent-overlays'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, overlayRel),
+      '## Domain Architecture Overlay\n- Enforce acyclic lock DAG across native bridge and session mutexes.\n',
+      'utf8',
+    );
+
+    initRepo({
+      target: tmp,
+      name: 'OverlayApp',
+      repo: 'koduki/overlay-app',
+      sourceRef: 'v0.2.0',
+    });
+
+    const lockData = JSON.parse(fs.readFileSync(path.join(tmp, '.agents', 'karakuri.lock.json'), 'utf8'));
+    const composedMeta = lockData.files['.agents/agents/ship-architect.md'];
+    assert.equal(composedMeta.overlay, overlayRel);
+    assert.match(composedMeta.overlaySha256, /^[0-9a-f]{64}$/);
+
+    const composedContent = fs.readFileSync(path.join(tmp, '.agents', 'agents', 'ship-architect.md'), 'utf8');
+    assert.match(composedContent, /acyclic lock DAG/);
+    assert.match(composedContent, /<!-- karakuri-agent-overlay: \.agents\/agent-overlays\/ship-architect\.md -->/);
+    assert.match(composedContent, /Domain Architecture Overlay/);
+
+    const vStrict = verifyRepo({ target: tmp, strictUpstream: true });
+    assert.equal(vStrict.passed, true, JSON.stringify(vStrict.errors));
+    assert.equal(syncRepo({ target: tmp, check: true }).inSync, true);
+    assert.deepEqual(getStatus({ target: tmp }).overlay.agentOverlays, [overlayRel]);
+    assert.equal(runGuards(tmp, { changedOnly: false }).passed, true);
+
+    assert.equal(evaluateBoundaryWrite(path.join(tmp, overlayRel)).decision, 'deny');
+
+    // Drift: modify overlay without recomposing -> verify & guard detect overlaySha256 mismatch
+    fs.appendFileSync(path.join(tmp, overlayRel), '- Enforce monotonic sessionGen fencing.\n', 'utf8');
+    const vDrift = verifyRepo({ target: tmp, strictUpstream: false });
+    assert.equal(vDrift.passed, false);
+    assert.ok(vDrift.errors.some((e) => e.file === overlayRel && /overlaySha256 mismatch/.test(e.reason)));
+
+    const guardDrift = runGuards(tmp, { changedOnly: false });
+    assert.equal(guardDrift.passed, false);
+    assert.ok(
+      guardDrift.violations.some((v) => v.ruleId === 'karakuri-core-integrity' && v.file === overlayRel),
+    );
+
+    // Recompose via syncRepo -> updates composed file & lockfile cleanly
+    const resync = syncRepo({ target: tmp });
+    assert.equal(resync.needsUpdate, true);
+    assert.ok(resync.updated.includes('.agents/agents/ship-architect.md'));
+    assert.equal(resync.lockChanged, true);
+
+    const recomposed = fs.readFileSync(path.join(tmp, '.agents', 'agents', 'ship-architect.md'), 'utf8');
+    assert.match(recomposed, /sessionGen fencing/);
+    assert.match(recomposed, /## Strict Rules/);
+    assert.equal(verifyRepo({ target: tmp, strictUpstream: true }).passed, true);
+    assert.equal(runGuards(tmp, { changedOnly: false }).passed, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('runGuards loads sibling repo-guards.mjs fallback synchronously and rejects async runRepoGuards', async () => {
+  const hostTmp = makeTempDir('karakuri-sibling-host-');
+  const targetTmp = makeTempDir('karakuri-sibling-target-');
+  const asyncTmp = makeTempDir('karakuri-async-reject-');
+
+  try {
+    fs.mkdirSync(path.join(hostTmp, 'scripts', 'guards'), { recursive: true });
+    fs.copyFileSync(
+      path.join(HARNESS_ROOT, 'core', 'scripts', 'guards', 'core-guards.mjs'),
+      path.join(hostTmp, 'scripts', 'guards', 'core-guards.mjs'),
+    );
+    fs.copyFileSync(
+      path.join(HARNESS_ROOT, 'core', 'scripts', 'guards', 'run-all-guards.mjs'),
+      path.join(hostTmp, 'scripts', 'guards', 'run-all-guards.mjs'),
+    );
+    fs.writeFileSync(
+      path.join(hostTmp, 'scripts', 'guards', 'repo-guards.mjs'),
+      `export function runRepoGuards({ files, addViolation }) {\n` +
+        `  if (files.includes('app/Bad.kt')) addViolation('sibling-plugin-rule', 'app/Bad.kt', 1, 'Sibling fired', 'Fix');\n` +
+        `}\n`,
+      'utf8',
+    );
+
+    fs.mkdirSync(path.join(targetTmp, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(targetTmp, 'app', 'Bad.kt'), 'class Bad {}\n', 'utf8');
+
+    const { runGuards: hostRunGuards } = await import(path.join(hostTmp, 'scripts', 'guards', 'run-all-guards.mjs'));
+    const fallbackRes = hostRunGuards(targetTmp, { changedOnly: false, files: ['app/Bad.kt'] });
+    assert.equal(fallbackRes instanceof Promise, false);
+    assert.equal(fallbackRes.passed, false);
+    assert.ok(fallbackRes.violations.some((v) => v.ruleId === 'sibling-plugin-rule'));
+
+    const disabledFallbackRes = hostRunGuards(targetTmp, {
+      changedOnly: false,
+      files: ['app/Bad.kt'],
+      useHostRepoGuards: false,
+    });
+    assert.equal(disabledFallbackRes.passed, true);
+
+    fs.mkdirSync(path.join(asyncTmp, 'scripts', 'guards'), { recursive: true });
+    fs.writeFileSync(
+      path.join(asyncTmp, 'scripts', 'guards', 'repo-guards.mjs'),
+      'export async function runRepoGuards() {}\n',
+      'utf8',
+    );
+    const asyncRes = hostRunGuards(asyncTmp, { changedOnly: false, files: [] });
+    assert.equal(asyncRes.passed, false);
+    assert.ok(asyncRes.violations.some((v) => v.ruleId === 'repo-guards-load-error' && /synchronous/.test(v.detail)));
+  } finally {
+    fs.rmSync(hostTmp, { recursive: true, force: true });
+    fs.rmSync(targetTmp, { recursive: true, force: true });
+    fs.rmSync(asyncTmp, { recursive: true, force: true });
+  }
+});
+
+test('ci-log-compressor distinguishes apk_elf_alignment, benign 16KB alignment -> gradle_test, valhalla_jdk_check, and gradle_compile', async () => {
+  const { compressCiLog } = await import('../core/scripts/guards/ci-log-compressor.mjs');
+
+  const elfFail = compressCiLog(
+    'FAILED: libproot.so LOAD offset=0x1234 not 16KB aligned in android/app/release.apk\n',
+  );
+  assert.equal(elfFail.category, 'apk_elf_alignment');
+
+  const benignElfWithUnitTestFail = compressCiLog([
+    'OK 16KB LOAD alignment verified for libproot.so',
+    'Execution failed for task :app:testDebugUnitTest',
+    'AssertionError: expected sessionGen 2 but was 1 at android/app/src/test/SessionTest.kt:42',
+  ].join('\n'));
+  assert.equal(benignElfWithUnitTestFail.category, 'gradle_test');
+
+  const valhallaFail = compressCiLog(
+    'TARGET-02: Java classfile check failed: UnsupportedClassVersionError requires JDK 28\n',
+  );
+  assert.equal(valhallaFail.category, 'valhalla_jdk_check');
+
+  const kotlinCompileFail = compressCiLog(
+    'e: file:///repo/android/app/src/main/java/dev/koduki/MainActivity.kt:88:12 Unresolved reference: nonexistentSymbol\n',
+  );
+  assert.equal(kotlinCompileFail.category, 'gradle_compile');
+});
+
+test('run-oracle-tests exposes javaFiles/kotlinFiles aliases and falls back to host ship.config.json', async () => {
+  const hostTmp = makeTempDir('karakuri-oracle-host-');
+  const fixtureTmp = makeTempDir('karakuri-oracle-fixture-');
+
+  try {
+    fs.mkdirSync(path.join(hostTmp, '.agents'), { recursive: true });
+    fs.mkdirSync(path.join(hostTmp, 'scripts', 'guards'), { recursive: true });
+    fs.copyFileSync(
+      path.join(HARNESS_ROOT, 'core', 'scripts', 'guards', 'run-oracle-tests.mjs'),
+      path.join(hostTmp, 'scripts', 'guards', 'run-oracle-tests.mjs'),
+    );
+    fs.writeFileSync(
+      path.join(hostTmp, '.agents', 'ship.config.json'),
+      JSON.stringify({
+        oracleTesting: {
+          discovery: {
+            nodeDir: 'tests/oracle',
+            jvmDirs: [
+              {
+                dir: 'compiler/src/test/java/yame/oracle',
+                suffix: 'OracleTest.java',
+                note: 'Java oracle suite runs with ./gradlew :compiler:test',
+              },
+              {
+                dir: 'android/app/src/test/java/dev/koduki/kucode/oracle',
+                suffix: 'OracleTest.kt',
+                note: 'Kotlin oracle suite runs with ./gradlew :app:testDebugUnitTest',
+              },
+            ],
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    fs.mkdirSync(path.join(fixtureTmp, 'compiler', 'src', 'test', 'java', 'yame', 'oracle'), { recursive: true });
+    fs.mkdirSync(path.join(fixtureTmp, 'android', 'app', 'src', 'test', 'java', 'dev', 'koduki', 'kucode', 'oracle'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(fixtureTmp, 'compiler', 'src', 'test', 'java', 'yame', 'oracle', 'TypeOracleTest.java'),
+      'class TypeOracleTest {}\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(fixtureTmp, 'android', 'app', 'src', 'test', 'java', 'dev', 'koduki', 'kucode', 'oracle', 'HostOracleTest.kt'),
+      'class HostOracleTest {}\n',
+      'utf8',
+    );
+
+    const { runOracleSuites: hostRunOracleSuites } = await import(
+      path.join(hostTmp, 'scripts', 'guards', 'run-oracle-tests.mjs')
+    );
+    const rep = hostRunOracleSuites(fixtureTmp, { requireNonEmpty: true });
+    assert.equal(rep.passed, true);
+    assert.deepEqual(rep.discovered.javaFiles, ['compiler/src/test/java/yame/oracle/TypeOracleTest.java']);
+    assert.deepEqual(rep.discovered.kotlinFiles, [
+      'android/app/src/test/java/dev/koduki/kucode/oracle/HostOracleTest.kt',
+    ]);
+    assert.match(rep.javaNote, /:compiler:test/);
+    assert.match(rep.kotlinNote, /:app:testDebugUnitTest/);
+  } finally {
+    fs.rmSync(hostTmp, { recursive: true, force: true });
+    fs.rmSync(fixtureTmp, { recursive: true, force: true });
   }
 });

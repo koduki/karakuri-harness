@@ -15,13 +15,14 @@ Remote Agent VM や CI 環境で **Node.js 22+ 標準ライブラリのみで即
 - `scripts/guards/` — 共通ガード `core-guards.mjs`、プラグインランナー `run-all-guards.mjs`、オラクルランナー `run-oracle-tests.mjs`、LogSage CI ログ圧縮 `ci-log-compressor.mjs`
 - `.githooks/pre-commit` & `scripts/install-git-hooks.sh` — ステージ済み境界チェック＋高速ガード＋構文チェック
 
-### 2. Overlay 層（リポジトリ固有の 4 箇所のみ）
-各リポジトリで保守・拡張するのは以下の 4 箇所だけです。
+### 2. Overlay 層（リポジトリ固有の拡張面）
+各リポジトリで保守・拡張するのは以下の固有設定・プラグインだけです。
 
 1. `AGENTS.md` — リポジトリマップ・ハード境界・検証コマンド・Codex レビュー規約（90行以内推奨）
 2. `.agents/ship.config.json` (Schema v3) — 境界パターン、`commandGuards`、`layers`（Wave 1/2）、`oracleTesting`、`codexReview`、`verification` コマンド
 3. `.agents/rules/*.md` — ドメイン固有の設計不変条件・チェックリスト（`ship-architect` / `ship-implementer` / `ship-reviewer` が動的ロード）
-4. `scripts/guards/repo-guards.mjs` — `runRepoGuards(ctx)` を export するリポジトリ固有ガードプラグイン
+4. `.agents/agent-overlays/<name>.md`（任意・Composable Agent Overlays）— リポジトリ固有の必須チェックリストを保持する場合、`karakuri sync` が Core の `.agents/agents/<name>.md` 末尾へ自動合成し、`karakuri.lock.json` に両方の SHA-256 を記録します
+5. `scripts/guards/repo-guards.mjs` — `runRepoGuards(ctx)` を export するリポジトリ固有ガードプラグイン
 
 ---
 
@@ -49,10 +50,10 @@ node /path/to/karakuri-harness/bin/karakuri.mjs init \
   --target /path/to/repo \
   --name MyProject \
   --repo koduki/my-project \
-  --source-ref v0.1.0
+  --source-ref v0.2.0
 
-# 既存リポジトリの Core を最新化（Overlay は一切上書きしない）
-node /path/to/karakuri-harness/bin/karakuri.mjs sync --target /path/to/repo --source-ref v0.1.0
+# 既存リポジトリの Core を最新化（Overlay は保持し、agent-overlays を自動合成）
+node /path/to/karakuri-harness/bin/karakuri.mjs sync --target /path/to/repo --source-ref v0.2.0
 
 # ドリフト事前確認（dry-run）
 node /path/to/karakuri-harness/bin/karakuri.mjs sync --target /path/to/repo --check
@@ -74,7 +75,7 @@ node /path/to/karakuri-harness/bin/karakuri.mjs status --target /path/to/repo
 ```yaml
 jobs:
   harness:
-    uses: koduki/karakuri-harness/.github/workflows/reusable-harness.yml@v0.1.0
+    uses: koduki/karakuri-harness/.github/workflows/reusable-harness.yml@v0.2.0
 ```
 
 ### Release 時の自動 Sync PR 配信

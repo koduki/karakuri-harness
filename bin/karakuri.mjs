@@ -32,9 +32,46 @@ export function sha256File(filePath) {
   return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
 }
 
+export function sha256Buffer(buffer) {
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
 function getFileModeString(filePath) {
   const mode = fs.statSync(filePath).mode;
   return (mode & 0o111) !== 0 ? "0755" : "0644";
+}
+
+function resolveAgentOverlayRel(coreRel) {
+  const match = normalizeRel(coreRel).match(/^\.agents\/agents\/([^/]+\.md)$/);
+  return match ? `.agents/agent-overlays/${match[1]}` : null;
+}
+
+export function composeCoreFileBuffer(coreDir, targetDir, rel) {
+  const coreAbs = path.join(coreDir, rel);
+  const coreBuffer = fs.readFileSync(coreAbs);
+  if (!targetDir) {
+    return { buffer: coreBuffer, overlay: null, overlaySha256: null };
+  }
+  const overlayRel = resolveAgentOverlayRel(rel);
+  if (!overlayRel) {
+    return { buffer: coreBuffer, overlay: null, overlaySha256: null };
+  }
+  const overlayAbs = path.join(targetDir, overlayRel);
+  if (!fs.existsSync(overlayAbs) || !fs.statSync(overlayAbs).isFile()) {
+    return { buffer: coreBuffer, overlay: null, overlaySha256: null };
+  }
+  const overlaySha256 = sha256File(overlayAbs);
+  const overlayBody = fs.readFileSync(overlayAbs, "utf8").replace(/^\s+/, "").replace(/\s+$/, "");
+  if (!overlayBody) {
+    return { buffer: coreBuffer, overlay: overlayRel, overlaySha256 };
+  }
+  const coreBody = coreBuffer.toString("utf8").replace(/\s+$/, "");
+  const composed = `${coreBody}\n\n<!-- karakuri-agent-overlay: ${overlayRel} -->\n\n${overlayBody}\n`;
+  return {
+    buffer: Buffer.from(composed, "utf8"),
+    overlay: overlayRel,
+    overlaySha256,
+  };
 }
 
 export function listCoreFiles(coreDir = DEFAULT_CORE_DIR) {
@@ -59,13 +96,20 @@ export function listCoreFiles(coreDir = DEFAULT_CORE_DIR) {
 
 export function computeLockManifest(coreDir = DEFAULT_CORE_DIR, options = {}) {
   const resolved = path.resolve(coreDir);
+  const targetDir = options.targetDir ? path.resolve(options.targetDir) : null;
   const files = {};
   for (const rel of listCoreFiles(resolved)) {
     const abs = path.join(resolved, rel);
-    files[rel] = {
-      sha256: sha256File(abs),
+    const composed = composeCoreFileBuffer(resolved, targetDir, rel);
+    const meta = {
+      sha256: sha256Buffer(composed.buffer),
       mode: getFileModeString(abs),
     };
+    if (composed.overlay) {
+      meta.overlay = composed.overlay;
+      meta.overlaySha256 = composed.overlaySha256;
+    }
+    files[rel] = meta;
   }
   return {
     schema: 1,
@@ -100,11 +144,12 @@ function ensureGitignoreHasShip(targetDir) {
   return true;
 }
 
-function copyCoreFile(coreDir, targetDir, rel, modeStr) {
+function writeCoreFile(coreDir, targetDir, rel, modeStr, buffer = null) {
   const src = path.join(coreDir, rel);
   const dest = path.join(targetDir, rel);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.copyFileSync(src, dest);
+  const content = buffer ?? fs.readFileSync(src);
+  fs.writeFileSync(dest, content);
   fs.chmodSync(dest, parseInt(modeStr || "0644", 8));
 }
 
@@ -138,10 +183,11 @@ export function initRepo(options = {}) {
 
   fs.mkdirSync(targetDir, { recursive: true });
 
-  const manifest = computeLockManifest(coreDir, { sourceRef });
+  const manifest = computeLockManifest(coreDir, { sourceRef, targetDir });
   const installedCore = [];
   for (const [rel, meta] of Object.entries(manifest.files)) {
-    copyCoreFile(coreDir, targetDir, rel, meta.mode);
+    const composed = composeCoreFileBuffer(coreDir, targetDir, rel);
+    writeCoreFile(coreDir, targetDir, rel, meta.mode, composed.buffer);
     installedCore.push(rel);
   }
 
@@ -210,7 +256,7 @@ export function syncRepo(options = {}) {
   }
 
   const sourceRef = options.sourceRef || existingLock?.sourceRef || "main";
-  const manifest = computeLockManifest(coreDir, { sourceRef });
+  const manifest = computeLockManifest(coreDir, { sourceRef, targetDir });
   const serializedLock = JSON.stringify(manifest, null, 2) + "\n";
 
   const added = [];
@@ -248,7 +294,8 @@ export function syncRepo(options = {}) {
 
   if (!check && needsUpdate) {
     for (const rel of [...added, ...updated]) {
-      copyCoreFile(coreDir, targetDir, rel, manifest.files[rel].mode);
+      const composed = composeCoreFileBuffer(coreDir, targetDir, rel);
+      writeCoreFile(coreDir, targetDir, rel, manifest.files[rel].mode, composed.buffer);
     }
     for (const oldRel of removed) {
       const oldAbs = path.join(targetDir, oldRel);
@@ -316,15 +363,38 @@ export function verifyRepo(options = {}) {
     if (meta?.sha256 && actualSha !== meta.sha256) {
       errors.push({ file: rel, reason: "SHA-256 mismatch against karakuri.lock.json" });
     }
+    if (meta?.overlay && meta?.overlaySha256) {
+      const overlayRel = normalizeRel(meta.overlay);
+      const overlayAbs = path.join(targetDir, overlayRel);
+      if (!fs.existsSync(overlayAbs)) {
+        errors.push({ file: overlayRel, reason: `Missing agent overlay referenced by ${rel}` });
+      } else {
+        const actualOverlaySha = sha256File(overlayAbs);
+        if (actualOverlaySha !== meta.overlaySha256) {
+          errors.push({
+            file: overlayRel,
+            reason: `Agent overlay ${overlayRel} changed without recomposing ${rel} (overlaySha256 mismatch)`,
+          });
+        }
+      }
+    }
   }
 
   if (strictUpstream) {
-    const upstream = computeLockManifest(coreDir, { sourceRef: lockData.sourceRef || "main" });
+    const upstream = computeLockManifest(coreDir, {
+      sourceRef: lockData.sourceRef || "main",
+      targetDir,
+    });
     for (const [rel, meta] of Object.entries(upstream.files)) {
       const locked = lockData.files[rel];
       if (!locked) {
         errors.push({ file: rel, reason: "Core file missing from karakuri.lock.json (outdated against upstream)" });
-      } else if (locked.sha256 !== meta.sha256 || locked.mode !== meta.mode) {
+      } else if (
+        locked.sha256 !== meta.sha256 ||
+        locked.mode !== meta.mode ||
+        (locked.overlay || null) !== (meta.overlay || null) ||
+        (locked.overlaySha256 || null) !== (meta.overlaySha256 || null)
+      ) {
         errors.push({ file: rel, reason: "Core file differs from upstream koduki/karakuri-harness" });
       }
     }
@@ -357,6 +427,11 @@ export function getStatus(options = {}) {
     ? fs.readdirSync(rulesDir).filter((f) => f.endsWith(".md")).sort().map((f) => `.agents/rules/${f}`)
     : [];
 
+  const agentOverlaysDir = path.join(targetDir, ".agents", "agent-overlays");
+  const agentOverlayFiles = fs.existsSync(agentOverlaysDir)
+    ? fs.readdirSync(agentOverlaysDir).filter((f) => f.endsWith(".md")).sort().map((f) => `.agents/agent-overlays/${f}`)
+    : [];
+
   return {
     targetDir,
     installed: fs.existsSync(path.join(targetDir, ".agents", "karakuri.lock.json")),
@@ -376,6 +451,7 @@ export function getStatus(options = {}) {
       repoGuards: fs.existsSync(path.join(targetDir, "scripts", "guards", "repo-guards.mjs")),
       harnessWorkflow: fs.existsSync(path.join(targetDir, ".github", "workflows", "harness-and-triage.yml")),
       rules: ruleFiles,
+      agentOverlays: agentOverlayFiles,
     },
   };
 }
