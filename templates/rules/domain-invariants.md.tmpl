@@ -1,0 +1,9 @@
+# {{PROJECT_NAME}} — Domain Invariants & Review Rules
+
+Add repository-specific architectural invariants, security boundaries, and P0/P1 review checklists here.
+`ship-architect`, `ship-implementer`, and `ship-reviewer` automatically load all files under `.agents/rules/*.md`.
+
+## Core Invariants
+- Keep public contracts synchronized with `docs/specs/` and `docs/adr/`.
+- Protect boundary invariants enforced by `scripts/guards/repo-guards.mjs`.
+- Do not modify vendored Karakuri Core files locally; submit Core improvements to `koduki/karakuri-harness`.

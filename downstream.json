@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "repositories": [
+    "koduki/chaldeas",
+    "koduki/ngj",
+    "koduki/kucode"
+  ]
+}

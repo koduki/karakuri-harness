@@ -1,0 +1,4 @@
+node_modules/
+.ship/
+*.log
+.DS_Store

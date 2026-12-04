@@ -1,0 +1,98 @@
+name: Karakuri Reusable Harness Guards
+
+on:
+  workflow_call:
+    inputs:
+      node_version:
+        description: Node.js version for running Karakuri guards and tests
+        required: false
+        type: string
+        default: "22"
+      run_repo_tests:
+        description: Automatically run tests/*.test.cjs if present
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  fast-guards-and-harness:
+    name: Non-ignorable Guards & Harness Integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Run non-ignorable Karakuri + Repo guards
+        run: node scripts/guards/run-all-guards.mjs
+
+      - name: Run clean-room oracle test suites
+        run: node scripts/guards/run-oracle-tests.mjs
+
+      - name: Check bash, workflow python, config JSON & harness script syntax
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sh_files=(.githooks/pre-commit scripts/*.sh)
+          if [[ ${#sh_files[@]} -gt 0 ]]; then
+            bash -n "${sh_files[@]}"
+          fi
+          if [[ -f .agents/skills/ship/workflows/build_and_verify.py ]]; then
+            python3 -c 'import ast, pathlib; p = pathlib.Path(".agents/skills/ship/workflows/build_and_verify.py"); compile(p.read_text(encoding="utf-8"), str(p), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)'
+          fi
+          for json_file in .agents/*.json; do
+            node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));' "$json_file"
+          done
+          mjs_files=(scripts/guards/*.mjs .agents/skills/ship/scripts/*.mjs)
+          for mjs_file in "${mjs_files[@]}"; do
+            node --check "$mjs_file"
+          done
+
+      - name: Run repository Node test suites (tests/*.test.cjs)
+        if: ${{ inputs.run_repo_tests }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          test_files=(tests/*.test.cjs)
+          if [[ ${#test_files[@]} -gt 0 ]]; then
+            node --test "${test_files[@]}"
+          else
+            echo "No tests/*.test.cjs files found; skipping."
+          fi
+
+      - name: Audit protected boundary edits on PRs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+            const baseRef = process.env.BASE_REF || "main";
+            const changed = execFileSync("git", ["diff", "--name-only", `origin/${baseRef}...HEAD`], { encoding: "utf8" })
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            let cfg = {};
+            try { cfg = JSON.parse(fs.readFileSync(".agents/ship.config.json", "utf8")); } catch {}
+            const rawPatterns = cfg?.boundaries?.protectedPatterns || [
+              "(^|/)\\.github/workflows/",
+              "(^|/)\\.githooks/",
+              "(^|/)scripts/guards/",
+              "(^|/)\\.agents/"
+            ];
+            const regexes = rawPatterns.map((p) => new RegExp(p));
+            const hits = changed.filter((file) => regexes.some((re) => re.test(file)));
+            if (hits.length > 0) {
+              console.log("::notice::Protected boundary files changed in this PR (requires human CODEOWNERS review):");
+              for (const h of hits) console.log(h);
+            }
+          '

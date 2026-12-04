@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  harness-test:
+    name: Karakuri Harness Syntax & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check bash, python, JSON & JavaScript syntax
+        run: |
+          set -euo pipefail
+          bash -n core/.githooks/pre-commit core/scripts/install-git-hooks.sh
+          python3 -c 'import ast, pathlib; p = pathlib.Path("core/.agents/skills/ship/workflows/build_and_verify.py"); compile(p.read_text(encoding="utf-8"), str(p), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)'
+          node -e '
+            const fs = require("node:fs");
+            for (const f of ["package.json", "downstream.json", "core/.agents/hooks.json"]) {
+              JSON.parse(fs.readFileSync(f, "utf8"));
+            }
+          '
+          node --check \
+            bin/karakuri.mjs \
+            core/scripts/guards/*.mjs \
+            core/.agents/skills/ship/scripts/*.mjs
+
+      - name: Run Karakuri harness test suite
+        run: node --test tests/karakuri-harness.test.cjs

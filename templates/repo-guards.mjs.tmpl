@@ -1,0 +1,24 @@
+/**
+ * Repository-specific deterministic guard plugin for {{PROJECT_NAME}} (Overlay).
+ * Invoked automatically by `scripts/guards/run-all-guards.mjs`.
+ *
+ * Add deterministic 2-strikes-promoted guards here so Karakuri Core remains
+ * untouched and cleanly syncable across repositories.
+ */
+export async function runRepoGuards({
+  repoRoot,
+  files,
+  changedOnly,
+  config,
+  shouldCheck,
+  addViolation,
+  readText,
+  isTextCodeFile,
+}) {
+  // Example:
+  // for (const rel of files) {
+  //   if (!isTextCodeFile(rel)) continue;
+  //   const text = readText(rel);
+  //   ...
+  // }
+}
