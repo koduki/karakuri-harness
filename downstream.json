@@ -3,6 +3,7 @@
   "repositories": [
     "koduki/chaldeas",
     "koduki/yame",
-    "koduki/kucode"
+    "koduki/kucode",
+    "koduki/financial-assistant-ai"
   ]
 }
